@@ -1,0 +1,175 @@
+name: Release
+
+# Publishes @homebridge/wifi-connect to npm. Based on homebridge/hap-client's release workflow.
+# - latest: a GitHub release is published with tag vX.Y.Z (must match package.json)
+# - beta:   a push to a beta-X.Y.Z branch publishes X.Y.Z-beta.N with the npm tag `beta`
+# - alpha:  a push to an alpha-X.Y.Z branch publishes X.Y.Z-alpha.N with the npm tag `alpha`
+# Publishing uses npm trusted publishing (OIDC): no npm token is stored in this repo.
+
+on:
+  release:
+    types: [released]
+  push:
+    branches:
+      - beta-*.*.*
+      - alpha-*.*.*
+  workflow_dispatch:
+
+# no rights by default; each job asks for what it needs
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  determine-release-type:
+    name: Determine Release Type
+    runs-on: ubuntu-latest
+    if: ${{ github.repository == 'homebridge/wifi-connect' }}
+    permissions:
+      contents: read
+    outputs:
+      release_type: ${{ steps.release-type.outputs.type }}
+      npm_tag: ${{ steps.release-type.outputs.tag }}
+    steps:
+      - name: Determine release type
+        id: release-type
+        # The ref reaches the script as an environment variable, never as script text.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            echo "type=latest" >> "$GITHUB_OUTPUT"
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          elif [[ "$REF" == refs/heads/beta-* ]]; then
+            echo "type=beta" >> "$GITHUB_OUTPUT"
+            echo "tag=beta" >> "$GITHUB_OUTPUT"
+          elif [[ "$REF" == refs/heads/alpha-* ]]; then
+            echo "type=alpha" >> "$GITHUB_OUTPUT"
+            echo "tag=alpha" >> "$GITHUB_OUTPUT"
+          else
+            echo "type=none" >> "$GITHUB_OUTPUT"
+            echo "tag=none" >> "$GITHUB_OUTPUT"
+            echo "No valid release type detected - skipping publish"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release-type.outputs.type == 'latest'
+        with:
+          persist-credentials: false
+
+      # 4.2.1 was once published from a copy that was never committed; a release must match package.json
+      - name: Release tag matches package.json (latest only)
+        if: steps.release-type.outputs.type == 'latest'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "Release tag: $TAG, package.json: $VERSION"
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "::error::Release tag $TAG does not match package.json version v$VERSION"
+            exit 1
+          fi
+
+  test:
+    needs: determine-release-type
+    name: Lint, test and build
+    if: needs.determine-release-type.outputs.release_type != 'none'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [determine-release-type, test]
+    name: Publish to npm (${{ needs.determine-release-type.outputs.npm_tag }})
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      npm_version: ${{ steps.get-published-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+
+      # npm 11.5.1 is the first version that can publish with OIDC. Stay on npm 11, so a new major
+      # version of npm is not picked up by the job that publishes without anyone looking at it first.
+      - name: Upgrade npm for OIDC support
+        run: npm install -g npm@^11.5.1
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Handle prerelease versioning
+        if: needs.determine-release-type.outputs.release_type == 'beta' || needs.determine-release-type.outputs.release_type == 'alpha'
+        env:
+          REF: ${{ github.ref }}
+          RELEASE_TYPE: ${{ needs.determine-release-type.outputs.release_type }}
+        run: |
+          # The shared script is ESM and this package is CommonJS, so save it as .mjs (outside the package files)
+          curl -fsSL https://raw.githubusercontent.com/homebridge/.github/latest/.github/npm-version-script-esm.js -o "$RUNNER_TEMP/npm-version-script.mjs"
+          node "$RUNNER_TEMP/npm-version-script.mjs" "$REF" "$RELEASE_TYPE"
+          npm version pre --preid="$RELEASE_TYPE" --no-git-tag-version
+
+      # prepublishOnly runs the lint, the tests and the page build first
+      - name: Publish to npm with OIDC
+        env:
+          NPM_TAG: ${{ needs.determine-release-type.outputs.npm_tag }}
+        run: npm publish --tag "$NPM_TAG" --provenance --access public
+
+      - name: Get published version
+        id: get-published-version
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Published version: $VERSION"
+
+      - name: Add publish summary
+        env:
+          VERSION: ${{ steps.get-published-version.outputs.version }}
+          RELEASE_TYPE: ${{ needs.determine-release-type.outputs.release_type }}
+          NPM_TAG: ${{ needs.determine-release-type.outputs.npm_tag }}
+        run: |
+          {
+            echo "## Published wifi-connect"
+            echo
+            echo "| Property | Value |"
+            echo "| --- | --- |"
+            echo "| Version | \`v$VERSION\` |"
+            echo "| Release type | \`$RELEASE_TYPE\` |"
+            echo "| npm tag | \`$NPM_TAG\` |"
+            echo "| Package | [View on npm](https://www.npmjs.com/package/@homebridge/wifi-connect/v/$VERSION) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pre-release:
+    needs: [determine-release-type, publish]
+    name: Create GitHub Pre-Release
+    if: |
+      github.repository == 'homebridge/wifi-connect' &&
+      (needs.determine-release-type.outputs.release_type == 'beta' || needs.determine-release-type.outputs.release_type == 'alpha')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create nightly release
+        uses: viperproject/create-nightly-release@57d9a49ddd9a99ac251861663ae92972b6c2607b # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: v${{ needs.publish.outputs.npm_version }}
+          release_name: v${{ needs.publish.outputs.npm_version }}
+          body: |
+            v${{ needs.publish.outputs.npm_version }}
+          keep_num: 5
+          keep_tags: false
