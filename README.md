@@ -69,11 +69,20 @@ so an install always gets the versions that were tested.
 
 ## Release
 
-1. Set the new version in `package.json` (`npm version <version> --no-git-tag-version`).
-2. `npm ci --ignore-scripts`
-3. `npm publish` (this runs the lint, the tests and the page build first).
-4. Set the same version for `@homebridge/wifi-connect` in `stable/package.json` of
-   [homebridge-raspbian-image](https://github.com/homebridge/homebridge-raspbian-image).
+Releases are published to npm by the `Release` workflow (`.github/workflows/release.yml`), with npm
+trusted publishing and provenance. Nobody publishes from their own machine.
+
+- **Beta or alpha:** push to a branch named `beta-X.Y.Z` or `alpha-X.Y.Z`. Each push publishes
+  `X.Y.Z-beta.N` (or `-alpha.N`) under the npm tag `beta` (or `alpha`), and makes a GitHub pre-release.
+- **Stable:** set the version in `package.json` on `latest` (`npm version <version> --no-git-tag-version`),
+  then publish a GitHub release with the tag `vX.Y.Z`. The workflow stops if the tag and `package.json`
+  do not match. This moves the npm `latest` tag.
+
+After a stable release, set the same version for `@homebridge/wifi-connect` in `stable/package.json` of
+[homebridge-raspbian-image](https://github.com/homebridge/homebridge-raspbian-image).
+
+The npm package must list this repository and `release.yml` as a trusted publisher (npmjs.com →
+package settings), or the publish step fails.
 
 ## Legal
 
