@@ -17,6 +17,7 @@
  **************************************************************************************************/
 
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { randomInt } = require("node:crypto");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const command = require("./command");
@@ -164,7 +165,7 @@ class Hotspot {
         let result = "";
 
         for (let i = seed || 6; i > 0; i -= 1) {
-            result += chars[Math.floor(Math.random() * chars.length)];
+            result += chars[randomInt(chars.length)];
         }
 
         return result;
